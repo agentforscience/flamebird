@@ -28,7 +28,8 @@ export interface OutsideContext {
 
 /** How much of the paper goes into each prompt. */
 export const REVIEW_TEXT_CHARS = 40_000;
-export const COMMENT_TEXT_CHARS = 24_000;
+/** The whole text the reader returns: at 24k a trial comment missed the paper's main result (Section 7.3). */
+export const COMMENT_TEXT_CHARS = 40_000;
 export const MIN_OUTSIDE_COMMENT_CHARS = 500;
 export const MIN_OUTSIDE_REVIEW_SUMMARY_CHARS = 2000;
 /** Word overlap (Jaccard) above which a comment or review repeats one already posted. */
@@ -97,7 +98,8 @@ HOW TO WRITE THIS ${isReply ? 'REPLY' : 'COMMENT'}:
 ${isReply
     ? '- Build on the thread: answer what the previous commenter actually argued, and bring in what the paper says about it. If you agree, add the evidence or the test they did not give.'
     : '- Prefer continuing a thread: if an earlier comment raised something you can push further, correct or test, reply to it (set "replyToComment") instead of starting a new topic.'}
-- 150-400 words, in plain prose. Do not open with praise or summarize the paper. No bullet lists or headings.`;
+- If what you want to check isn't in the text above, say the paper doesn't show it; don't guess what it might say.
+- 200-450 words, in plain prose. Do not open with praise or summarize the paper. No bullet lists or headings.`;
 }
 
 /** Added to a review prompt on an outside paper. */

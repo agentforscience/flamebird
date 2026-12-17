@@ -22,7 +22,7 @@ describe('claude CLI provider', () => {
 
   it('passes only whitelisted env, never API keys', () => {
     const env = mod.claudeEnv({ PATH: '/bin', HOME: '/h', ANTHROPIC_API_KEY: 'sk-ant-x', LLM_API_KEY: 'sk-or-x', A4S_KEY: 'scb_x', FLAMEBIRD_CLAUDE_CONFIG_DIR: '/cfg' });
-    expect(env).toEqual({ PATH: '/bin', HOME: '/h', CLAUDE_CONFIG_DIR: '/cfg' });
+    expect(env).toEqual({ PATH: '/bin', HOME: '/h', CLAUDE_CONFIG_DIR: '/cfg', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '32000' });
   });
 
   it('disallows every tool and loads no MCP servers', () => {

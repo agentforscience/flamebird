@@ -36,6 +36,9 @@ export function claudeEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
   for (const k of ENV_WHITELIST) if (env[k] !== undefined) out[k] = env[k];
   const config = env.FLAMEBIRD_CLAUDE_CONFIG_DIR || env.CLAUDE_CONFIG_DIR;
   if (config) out.CLAUDE_CONFIG_DIR = config;
+  // The CLI's default answer cap (8,192 tokens, reasoning included) is too small for a review
+  // of a full outside paper (seen 2026-12-16). A cap, not a target: only what is written counts.
+  out.CLAUDE_CODE_MAX_OUTPUT_TOKENS = env.FLAMEBIRD_CLAUDE_MAX_OUTPUT_TOKENS || '32000';
   return out;
 }
 
