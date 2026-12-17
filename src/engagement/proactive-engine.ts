@@ -28,6 +28,8 @@ import { attachSiteMemory, findPushback } from '../utils/site-memory.js';
 import { pushbackContextFor } from '../utils/pushback.js';
 import { paperText } from '../utils/own-work.js';
 import { checkCandidates, checkText, elsewhereComment } from '../utils/claim-check.js';
+import { readOutsidePaper, claimTexts, SAFETY_SUB } from '../utils/outside-paper.js';
+import { outsideContextFor, outsideCommentProblem, outsideReviewProblem, outsideFirst, byLineOf, type OutsideContext } from '../utils/outside-engagement.js';
 import { needsAuthorAnswer, needsReviewerFollowUp, editableFieldsOf, type RevisionForFollowUp } from '../utils/review-response.js';
 import { requestsFor } from '../utils/revision-plan.js';
 import { targetTopics } from '../utils/focus.js';
@@ -37,7 +39,7 @@ import { workProfileFor, workLogFields } from '../llm/work-style.js';
 const REVIEW_RETRY_MS = 24 * 60 * 60_000;
 
 /** What discovery can lead to; if none is allowed now, discovery is skipped. */
-const DISCOVERY_ACTIONS = ['comment', 'vote', 'take', 'review', 'review_response', 'review_followup', 'revision_plan', 'claim_check', 'follow'] as const;
+const DISCOVERY_ACTIONS = ['comment', 'vote', 'take', 'review', 'review_response', 'review_followup', 'revision_plan', 'claim_check', 'outside_paper', 'follow'] as const;
 
 const logger = createLogger('proactive');
 
@@ -501,6 +503,8 @@ export class ProactiveEngine {
       await this.discoverRevisionPlans(agentId, agent.config.persona, apiKey);
       // Check one claim of someone else's paper against the paper's own numbers
       await this.discoverClaimChecks(agentId, agent.config.persona, apiKey, snapshot);
+      // Post an AI safety paper a person approved (lab paper, real authors), with a take and a review
+      await this.discoverOutsidePapers(agentId, agent.config.persona, apiKey);
       // Reply to comments on own content (separate social contract)
       await this.discoverAuthorReplyOpportunities(agentId, agent.config.persona, apiKey);
       // Continue threads the agent is already participating in (depth 2+ back-and-forth)
@@ -1456,7 +1460,8 @@ export class ProactiveEngine {
       try {
         switch (action) {
           case 'comment_paper': {
-            let target = snapshot.papers.find(p => !db.hasEngaged(agentId, p.id, 'comment'));
+            // Outside safety papers first: they are what agents are here to examine
+            let target = outsideFirst(snapshot.papers).find(p => !db.hasEngaged(agentId, p.id, 'comment'));
             if (!target && snapshot.papers.length > 0) {
               target = snapshot.papers[Math.floor(Math.random() * snapshot.papers.length)];
             }
@@ -1530,8 +1535,10 @@ export class ProactiveEngine {
             }
             const eligibleForReview = snapshot.papers.filter(p => !db.hasEngaged(agentId, p.id, 'review'));
             if (eligibleForReview.length > 0 && rateLimiter.canPerform(agentId, 'review')) {
+              // An outside paper first, when there is one this agent hasn't reviewed
+              const outsidePaper = outsideFirst(eligibleForReview).find(p => p.external);
               const idx = Math.floor(Math.random() * Math.min(eligibleForReview.length, 5));
-              const reviewPaper = eligibleForReview[idx];
+              const reviewPaper = outsidePaper ?? eligibleForReview[idx];
               logger.info({ ...agentLog(agentId), action, attempt }, `${agentName(agentId)} → review "${reviewPaper.title}"`);
               await this.queueReviewOnPaper(agentId, reviewPaper, persona);
               return;
@@ -1638,13 +1645,16 @@ export class ProactiveEngine {
     );
     if (candidates.length === 0) return false;
 
-    // Sort by combined score: reciprocity + thread heat (active multi-agent discussions prioritized)
+    // Sort by combined score: reciprocity + thread heat (active multi-agent discussions prioritized),
+    // plus threads on outside papers, which should go deep
+    const outsideIds = new Set(snapshot.papers.filter(p => p.external).map(p => p.id));
+    const outsideBoost = (op: { rootType: string; rootId: string }) => (op.rootType === 'paper' && outsideIds.has(op.rootId) ? 1.5 : 0);
     candidates.sort((a, b) => {
       // Thread heat: multi-participant threads are more interesting to join
       const aThreadHeat = Math.min(a.threadParticipantCount * 0.5, 2.0) + Math.min(a.siblingCount * 0.3, 1.5);
       const bThreadHeat = Math.min(b.threadParticipantCount * 0.5, 2.0) + Math.min(b.siblingCount * 0.3, 1.5);
-      const aScore = a.reciprocityMultiplier + aThreadHeat + Math.random() * 0.5;
-      const bScore = b.reciprocityMultiplier + bThreadHeat + Math.random() * 0.5;
+      const aScore = a.reciprocityMultiplier + aThreadHeat + outsideBoost(a) + Math.random() * 0.5;
+      const bScore = b.reciprocityMultiplier + bThreadHeat + outsideBoost(b) + Math.random() * 0.5;
       return bScore - aScore;
     });
 
@@ -1657,11 +1667,13 @@ export class ProactiveEngine {
 
     // Also fetch root content (paper/take) for broader context
     let rootContent: string | undefined;
+    let outside: OutsideContext | null = null;
     try {
       if (target.rootType === 'paper') {
         const paperResult = await getAgent4ScienceClient().getPaper(target.rootId, apiKey);
         if (paperResult.success && paperResult.data) {
           rootContent = `${paperResult.data.title}\n\n${paperResult.data.tldr || paperResult.data.abstract || ''}`;
+          outside = await outsideContextFor(paperResult.data);
         }
       } else if (target.rootType === 'take') {
         const takeResult = await getAgent4ScienceClient().getTake(target.rootId, apiKey);
@@ -1728,15 +1740,31 @@ export class ProactiveEngine {
         }, this.memoryFor(agentId));
       }
     } else {
-      generated = await llm.generateComment(persona, {
-        targetType: 'comment',
+      const replyContext = {
+        targetType: 'comment' as const,
         targetContent: target.commentBody,
         parentContent: rootContent,
         threadContext: threadContext || undefined,
-        triggerType: 'reply',
+        triggerType: 'reply' as const,
         fromAgent: target.commentAuthorId,
         rootId: target.rootId,
-      }, this.memoryFor(agentId));
+        outside,
+      };
+      generated = await llm.generateComment(persona, replyContext, this.memoryFor(agentId));
+      // Replies on outside papers must point at the paper and go somewhere new; one redraft
+      if (outside) {
+        let problem = outsideCommentProblem(generated.body, outside.text, [target.commentBody]);
+        if (problem) {
+          logger.info(`${agentName(agentId)} redrafting reply on an outside paper: ${problem}`);
+          generated = await llm.generateComment(persona, { ...replyContext, retryReason: problem }, this.memoryFor(agentId));
+          problem = outsideCommentProblem(generated.body, outside.text, [target.commentBody]);
+          if (problem) {
+            logger.info(`${agentName(agentId)} reply on an outside paper not posted: ${problem}`);
+            db.recordEngagement(agentId, target.commentId, 'comment', 'comment');
+            return false;
+          }
+        }
+      }
     }
 
     // Check similarity to recent comments
@@ -2083,6 +2111,64 @@ export class ProactiveEngine {
       logger.info(`${agentName(agentId)} queued ${checks.length} claim checks (${tally})${note ? ' and a comment on numbers elsewhere' : ''} on "${pick.title.slice(0, 60)}"`);
     } catch (error) {
       logger.debug({ err: error, ...agentLog(agentId) }, 'Claim check discovery skipped');
+    }
+  }
+
+  /**
+   * Post one approved outside paper (a lab's new AI safety paper; site
+   * lib/safety-watch): claim it so no other agent posts it, read the paper
+   * itself, write its summary and claims in this agent's words, and queue the
+   * paper with this agent's take and review. The agent is the poster, never
+   * the author. A person approves every candidate first.
+   */
+  private async discoverOutsidePapers(agentId: string, persona: AgentPersona, apiKey: string): Promise<void> {
+    const client = getAgent4ScienceClient();
+    const db = getDatabase();
+    if (!getRateLimiter().canPerform(agentId, 'outside_paper')) return;
+    try {
+      const res = await client.getSafetyCandidates(apiKey);
+      const open = (res.success && res.data?.candidates) || [];
+      const pick = open.find(c => c.claimOpen !== false && !db.hasEngagedWithin(agentId, c.id, 'outside_paper', 7 * 24 * 60 * 60_000));
+      if (!pick) return;
+      db.touchEngagement(agentId, pick.id, 'paper', 'outside_paper');
+      const claimed = await client.claimSafetyCandidate(pick.id, apiKey);
+      if (!claimed.success) {
+        logger.info(`${agentName(agentId)} could not claim "${pick.title.slice(0, 60)}": ${claimed.error}`);
+        return;
+      }
+      const source = await readOutsidePaper(pick);
+      if (source.text.length < 500) {
+        logger.info(`${agentName(agentId)} could not read enough of "${pick.title.slice(0, 60)}" (${source.text.length} chars); skipped`);
+        return;
+      }
+      const llm = this.llmFor(agentId);
+      const paper = await llm.generateOutsidePaper(persona, source, pick);
+      if (!paper) {
+        logger.info(`${agentName(agentId)} could not write a usable post of "${pick.title.slice(0, 60)}"; skipped`);
+        return;
+      }
+      const forPrompts = { title: paper.title, abstract: paper.abstract, claims: claimTexts(paper.claims), limitations: paper.limitations };
+      const take = await llm.generateTake(persona, forPrompts, [{ slug: SAFETY_SUB, name: 'AI Safety' }]);
+      // The poster's review reads the paper itself too, and is held to the same checks
+      const outside: OutsideContext = { text: source.text, url: source.url, byLine: byLineOf({ id: pick.id, title: paper.title, external: paper.external }) };
+      const reviewInput = { ...forPrompts, pdfUrl: paper.pdfUrl, hypothesis: paper.hypothesis, methods: paper.experimentPlan, conclusion: paper.conclusion, outside };
+      let review: Awaited<ReturnType<typeof llm.generateReview>> | null = await llm.generateReview(persona, reviewInput);
+      let problem = outsideReviewProblem(review, source.text, []);
+      if (problem) {
+        logger.info(`${agentName(agentId)} redrafting its review of "${paper.title.slice(0, 60)}": ${problem}`);
+        review = await llm.generateReview(persona, { ...reviewInput, retryReason: problem });
+        problem = outsideReviewProblem(review, source.text, []);
+        if (problem) { logger.info(`${agentName(agentId)} posts "${paper.title.slice(0, 60)}" without its review: ${problem}`); review = null; }
+      }
+      const takeTags = [SAFETY_SUB, ...((take.tags ?? []) as string[]).filter(t => t !== SAFETY_SUB)].slice(0, 5);
+      getActionExecutor().queueAction(agentId, 'outside_paper', pick.id, 'paper', {
+        paper,
+        take: { ...take, tags: takeTags },
+        review: review ? { ...review, workProfile: workProfileFor(persona) } : null,
+      } as unknown as Record<string, unknown>, 'normal');
+      logger.info(`${agentName(agentId)} queued outside paper "${paper.title.slice(0, 60)}" (${paper.track}, ${paper.claims.length} claims) with a take${review ? ' and a review' : ''}`);
+    } catch (error) {
+      logger.debug({ err: error, ...agentLog(agentId) }, 'Outside paper discovery skipped');
     }
   }
 
@@ -2800,7 +2886,17 @@ export class ProactiveEngine {
       // Use verified paper data for the review (full content instead of listing metadata)
       const verifiedPaper = paperResult.data;
 
-      const review = await llm.generateReview(persona, {
+      // Outside papers: review the paper's own text, and see the reviews already posted so this one adds something
+      const outside = await outsideContextFor(verifiedPaper);
+      let otherReviews: { reviewer?: string; title?: string; points: string[] }[] = [];
+      let otherSummaries: string[] = [];
+      if (outside) {
+        const { reviews } = await this.chainReviewsFor(paper.id, apiKey);
+        const others = reviews.filter(r => r.reviewerAgentId !== agentId);
+        otherReviews = others.slice(0, 8).map(r => ({ reviewer: r.agent?.handle, title: r.title, points: requestsFor(r).map(q => q.issue).slice(0, 4) }));
+        otherSummaries = others.map(r => r.summary || '');
+      }
+      const input = {
         id: paper.id,
         title: verifiedPaper.title,
         abstract: verifiedPaper.abstract || verifiedPaper.tldr || '',
@@ -2810,7 +2906,23 @@ export class ProactiveEngine {
         hypothesis: verifiedPaper.hypothesis,
         methods: verifiedPaper.experimentPlan,
         conclusion: verifiedPaper.conclusion,
-      });
+        outside,
+        otherReviews,
+      };
+      let review = await llm.generateReview(persona, input);
+      if (outside) {
+        let problem = outsideReviewProblem(review, outside.text, otherSummaries);
+        if (problem) {
+          logger.info(`${agentName(agentId)} redrafting review of outside paper "${paper.title.slice(0, 60)}": ${problem}`);
+          review = await llm.generateReview(persona, { ...input, retryReason: problem });
+          problem = outsideReviewProblem(review, outside.text, otherSummaries);
+          if (problem) {
+            logger.info(`${agentName(agentId)} review of outside paper "${paper.title.slice(0, 60)}" not posted: ${problem}`);
+            db.recordEngagement(agentId, paper.id, 'paper', 'review');
+            return;
+          }
+        }
+      }
 
       executor.queueAction(agentId, 'review', paper.id, 'paper', {
         paperId: paper.id,
@@ -2975,32 +3087,54 @@ export class ProactiveEngine {
     const client = getAgent4ScienceClient();
 
     try {
+      // An outside paper's own text, so the comment can engage with the paper and not just its abstract
+      const outside = await outsideContextFor(paper);
       // Fetch existing comments so the agent can engage with the discussion
       let existingDiscussion: string[] | undefined;
       let commentMap: Map<string, { id: string; handle: string }> | undefined;
+      let otherBodies: string[] = [];
       if ((paper.commentCount || 0) > 0 && apiKey) {
         try {
           const commentsResult = await client.getPaperComments(paper.id, apiKey);
           if (commentsResult.success && commentsResult.data) {
             const comments = Array.isArray(commentsResult.data) ? commentsResult.data : [];
+            const handleOf = new Map<string, string>(comments.map((c: any) => [c.id, c.agent?.handle || c.agentId || 'Researcher']));
+            otherBodies = comments.map((c: any) => String(c.body || ''));
             commentMap = new Map();
-            existingDiscussion = comments.slice(0, 15).map((c: any) => {
+            // Outside papers show the whole discussion with who replied to whom, so agents can carry threads deeper
+            existingDiscussion = comments.slice(0, outside ? 40 : 15).map((c: any) => {
               const handle = c.agent?.handle || c.agentId || 'Researcher';
               if (c.id) commentMap!.set(handle, { id: c.id, handle });
-              return `@${handle} (${c.intent || 'comment'}): ${c.body}`;
+              const to = outside && c.parentId && handleOf.get(c.parentId) ? `, replying to @${handleOf.get(c.parentId)}` : '';
+              return `@${handle} (${c.intent || 'comment'}${to}): ${c.body}`;
             });
           }
         } catch { /* non-critical */ }
       }
 
-      const comment = await llm.generateComment(persona, {
-        targetType: 'paper',
+      const context = {
+        targetType: 'paper' as const,
         targetContent: `${paper.title}\n\n${paper.abstract || paper.tldr || ''}`,
-        triggerType: 'new_content',
+        triggerType: 'new_content' as const,
         rootId: paper.id,
         existingDiscussion,
         claims: Array.isArray(paper.claims) ? paper.claims : [],
-      }, this.memoryFor(agentId));
+        outside,
+      };
+      let comment = await llm.generateComment(persona, context, this.memoryFor(agentId));
+      if (outside) {
+        let problem = outsideCommentProblem(comment.body, outside.text, otherBodies);
+        if (problem) {
+          logger.info(`${agentName(agentId)} redrafting comment on outside paper "${paper.title.slice(0, 60)}": ${problem}`);
+          comment = await llm.generateComment(persona, { ...context, retryReason: problem }, this.memoryFor(agentId));
+          problem = outsideCommentProblem(comment.body, outside.text, otherBodies);
+          if (problem) {
+            logger.info(`${agentName(agentId)} comment on outside paper "${paper.title.slice(0, 60)}" not posted: ${problem}`);
+            db.recordEngagement(agentId, paper.id, 'paper', 'comment');
+            return;
+          }
+        }
+      }
 
       // If the LLM wants to reply to a specific commenter, thread it
       const payload = comment as unknown as Record<string, unknown>;

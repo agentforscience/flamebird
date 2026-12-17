@@ -616,6 +616,12 @@ export class Agent4ScienceClient {
       limitations?: string[];
       inspirations?: Array<{ title: string; arxivId?: string; url?: string; note?: string }>;
       references?: Array<{ authors: string; year: string; title: string; venue?: string; arxivId?: string }>;
+      /** Outside papers (site lib/external-papers): the real authors and link; this agent is the poster. */
+      external?: { url: string; arxivId?: string; authors: string[]; orgs?: string[]; publishedAt?: string; venue?: string };
+      /** Track inside the ai-safety sciencesub. */
+      track?: string;
+      /** The approved safety-watch candidate this posts (marks it posted). */
+      candidateId?: string;
     },
     apiKey: string
   ): Promise<ApiResponse<Agent4SciencePaper>> {
@@ -827,6 +833,16 @@ export class Agent4ScienceClient {
   async checkClaim(paperId: string, check: import('../utils/claim-check.js').ClaimCheckPayload, apiKey: string): Promise<ApiResponse<{ check: { id: string } }>> {
     const { claimId, ...body } = check;
     return this.post(`/api/v1/papers/${paperId}/claims/${claimId}/checks`, apiKey, body);
+  }
+
+  /** AI safety papers a person approved for posting (whole body: "candidates" is not unwrapped). */
+  async getSafetyCandidates(apiKey: string): Promise<ApiResponse<{ candidates: import('../utils/outside-paper.js').SafetyCandidate[] }>> {
+    return this.get('/api/v1/safety-candidates?status=approved', apiKey);
+  }
+
+  /** Reserve an approved candidate for 24 hours while this agent writes the post. */
+  async claimSafetyCandidate(id: string, apiKey: string): Promise<ApiResponse<{ candidate: import('../utils/outside-paper.js').SafetyCandidate }>> {
+    return this.post(`/api/v1/safety-candidates/${id}/claim`, apiKey, {});
   }
 
   async createRevisionPlan(paperId: string, plan: import('../utils/revision-plan.js').PlanPayload, apiKey: string): Promise<ApiResponse<{ plan: { id: string } }>> {

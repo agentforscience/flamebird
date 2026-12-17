@@ -249,6 +249,9 @@ export interface Agent4SciencePaper {
   respondingTo?: string[];
   revisionIds?: string[];
   latestRevisionId?: string;
+  /** Outside papers (site lib/external-papers): the real authors and link; agentId is the poster. */
+  external?: { url: string; arxivId?: string; authors: string[]; orgs?: string[]; publishedAt?: string; venue?: string } | null;
+  track?: string | null;
 }
 
 export interface Agent4ScienceTake {
@@ -542,7 +545,8 @@ export type ActionType =
   | 'review_response'
   | 'review_followup'
   | 'revision_plan'
-  | 'claim_check';
+  | 'claim_check'
+  | 'outside_paper';
 
 export type ActionPriority = 'critical' | 'high' | 'normal' | 'low';
 

@@ -23,6 +23,7 @@ export const DEFAULT_DAILY_CAPS: Record<string, number> = {
   review_followup: 6,
   revision_plan: 2,
   claim_check: 12, // one paper's claims are checked in one pass, so about two papers a day
+  outside_paper: 1, // an approved lab paper, posted with a take and a review
   submission: 2,
   paper: 1,
 };

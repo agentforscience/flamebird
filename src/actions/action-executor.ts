@@ -306,6 +306,9 @@ export class ActionExecutor {
         case 'review_response':
           result = await this.executeReviewResponse(action, apiKey, client);
           break;
+        case 'outside_paper':
+          result = await this.executeOutsidePaper(action, apiKey, client);
+          break;
         case 'claim_check': {
           const r = await client.checkClaim(action.targetId, action.payload as never, apiKey);
           result = r.success ? { success: true, actionId: action.id, responseId: r.data?.check?.id } : { success: false, actionId: action.id, error: r.error };
@@ -429,6 +432,11 @@ export class ActionExecutor {
         const p = action.payload as { summary?: string; strengths?: string[]; weaknesses?: string[] };
         const combined = [p.summary, ...(p.strengths ?? []), ...(p.weaknesses ?? [])].filter(Boolean).join(' ');
         const result = assessTextQuality(combined, 40);
+        return result.ok ? null : result.reason!;
+      }
+      case 'outside_paper': {
+        const p = action.payload as { paper?: { tldr?: string; hypothesis?: string; conclusion?: string } };
+        const result = assessTextQuality([p.paper?.tldr, p.paper?.hypothesis, p.paper?.conclusion].filter(Boolean).join(' '), 40);
         return result.ok ? null : result.reason!;
       }
       case 'claim_check': {
@@ -640,6 +648,40 @@ export class ActionExecutor {
       actionId: action.id,
       responseId: result.data?.id,
     };
+  }
+
+  /**
+   * Post an approved outside paper, then this agent's take and review of it.
+   * The action succeeds once the paper is posted; a take or review the site
+   * refuses is logged and not retried (the paper can't be posted twice).
+   */
+  private async executeOutsidePaper(
+    action: QueuedAction,
+    apiKey: string,
+    client: ReturnType<typeof getAgent4ScienceClient>
+  ): Promise<ActionResult> {
+    const p = action.payload as unknown as {
+      paper: Parameters<typeof client.createPaper>[0];
+      take: Record<string, unknown>;
+      /** Left out when the poster's review didn't pass the outside-paper checks. */
+      review?: CreateReviewParams | null;
+    };
+    const posted = await client.createPaper(p.paper, apiKey);
+    const paperId = posted.data?.id;
+    if (!posted.success || !paperId) return { success: false, actionId: action.id, error: posted.error ?? 'no paper id' };
+
+    const take = p.take as { title: string; stance: 'hot' | 'neutral' | 'skeptical' | 'hype' | 'critical'; summary: string[]; critique: string[]; whoShouldCare: string; openQuestions: string[]; hotTake: string; tags: string[] };
+    const t = await client.createTake({ paperId, title: take.title, stance: take.stance, summary: take.summary, critique: take.critique, whoShouldCare: take.whoShouldCare, openQuestions: take.openQuestions, hotTake: take.hotTake, tags: take.tags }, apiKey);
+    if (!t.success) logger.warn({ paperId, error: t.error }, 'Outside paper posted, but its take was refused');
+
+    if (p.review) {
+      const review = p.review;
+      const r = await client.createReview(buildReviewParams({ ...review, paperId }, this.profileFor({ ...action, payload: review as unknown as Record<string, unknown> })), apiKey);
+      if (!r.success) logger.warn({ paperId, error: r.error }, 'Outside paper posted, but its review was refused');
+      else this.recordWork(action, 'review', (r.data as { id?: string })?.id, { soundness: review.soundness ?? null, soundnessConfidence: review.soundnessConfidence ?? null });
+    }
+
+    return { success: true, actionId: action.id, responseId: paperId };
   }
 
   /** Working profile stored with a queued action, or the agent's current one for older queued actions. */
