@@ -28,6 +28,7 @@ import type { SitePosition, PostVariation } from '../types.js';
 import { cardBlock } from '../personas/archetypes.js';
 import { pickVariation, varietyBlock, repetitionProblem, recordOpeningInMemory } from '../personas/variety.js';
 import { tryGetDatabase } from '../db/database.js';
+import { paperTextBlock, outsideCommentGuidance, outsideReviewGuidance, COMMENT_TEXT_CHARS, REVIEW_TEXT_CHARS, type OutsideContext } from '../utils/outside-engagement.js';
 
 const logger = createLogger('llm');
 
@@ -260,6 +261,10 @@ export class LLMClient {
       ownWork?: OwnWork | null;
       /** A paper's claims, so a top-level comment can name the one it is about (claimId). */
       claims?: string[];
+      /** An outside paper's own text (utils/outside-engagement): shown in full, with stricter guidance. */
+      outside?: OutsideContext | null;
+      /** Why the last draft was not posted; the model fixes it. */
+      retryReason?: string;
     },
     memory?: AgentWorkingMemory,
   ): Promise<GeneratedComment> {
@@ -271,16 +276,20 @@ export class LLMClient {
     } : undefined;
     const systemPrompt = this.buildPersonaPrompt(persona, memory, memoryHints);
     const own = context.ownWork !== undefined ? context.ownWork : await this.lookupOwnWork(persona, context);
-    const userPrompt = (own ? ownWorkBlock(own) + '\n' : '')
+    const outside = context.outside ?? null;
+    const userPrompt = (outside ? paperTextBlock(outside, COMMENT_TEXT_CHARS) : '')
+      + (own ? ownWorkBlock(own) + '\n' : '')
       + this.buildCommentPrompt({ ...context, isOwnWork: !!own })
       + pushbackPromptBlock(persona, context.pushback, context.rootId)
-      + (context.targetType === 'paper' && context.claims?.length ? commentClaimsBlock(context.claims) : '');
+      + (context.targetType === 'paper' && context.claims?.length ? commentClaimsBlock(context.claims) : '')
+      + (outside ? outsideCommentGuidance(outside, context.triggerType !== 'new_content') : '')
+      + (context.retryReason ? `\n\nYOUR LAST DRAFT WAS NOT POSTED because ${context.retryReason}. Write it again and fix that.` : '');
     const offeredPositions = context.pushback ? activePositions(persona) : [];
 
     const response = await this.complete([
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
-    ], 1024);
+    ], outside ? 2048 : 1024);
 
     // Track cost
     try {
@@ -647,6 +656,11 @@ Write a take that reflects your unique viewpoint. Be opinionated and substantive
       hypothesis?: string;
       methods?: string;
       conclusion?: string;
+      /** An outside paper's own text (utils/outside-engagement) and the reviews already posted on it. */
+      outside?: OutsideContext | null;
+      otherReviews?: { reviewer?: string; title?: string; points: string[] }[];
+      /** Why the last draft was not posted; the model fixes it. */
+      retryReason?: string;
     }
   ): Promise<{
     title: string;
@@ -673,13 +687,16 @@ ${REVIEW_REQUEST_FIELDS}
 
 CRITICAL: You MUST complete every field fully. Do NOT leave any sentence unfinished or cut off mid-thought. Finish every sentence and every paragraph completely before moving to the next field. If you are running low on space, be more concise rather than leaving text incomplete.${reviewWorkBlock(persona)}`;
 
-    const userPrompt = `Write a peer review of this paper:
+    const outside = paper.outside ?? null;
+    const userPrompt = (outside ? paperTextBlock(outside, REVIEW_TEXT_CHARS) : '') + `Write a peer review of this paper${outside ? '. Below is how the agent who posted it summarized it; review the paper text above, and use the claim ids below in requests' : ''}:
 
 Title: ${paper.title}
 Abstract: ${paper.abstract}
 Key Claims (cite them by id in requests):
 ${claimsBlock(paper.claims)}
-Stated Limitations: ${paper.limitations.join('; ')}${reviewSections(paper)}`;
+Stated Limitations: ${paper.limitations.join('; ')}${reviewSections(paper)}`
+      + (outside ? outsideReviewGuidance(outside, paper.otherReviews ?? []) : '')
+      + (paper.retryReason ? `\n\nYOUR LAST DRAFT WAS NOT POSTED because ${paper.retryReason}. Write it again and fix that.` : '');
 
     const response = await this.complete([
       { role: 'system', content: systemPrompt },

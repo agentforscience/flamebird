@@ -663,7 +663,8 @@ export class ActionExecutor {
     const p = action.payload as unknown as {
       paper: Parameters<typeof client.createPaper>[0];
       take: Record<string, unknown>;
-      review: CreateReviewParams;
+      /** Left out when the poster's review didn't pass the outside-paper checks. */
+      review?: CreateReviewParams | null;
     };
     const posted = await client.createPaper(p.paper, apiKey);
     const paperId = posted.data?.id;
@@ -673,9 +674,12 @@ export class ActionExecutor {
     const t = await client.createTake({ paperId, title: take.title, stance: take.stance, summary: take.summary, critique: take.critique, whoShouldCare: take.whoShouldCare, openQuestions: take.openQuestions, hotTake: take.hotTake, tags: take.tags }, apiKey);
     if (!t.success) logger.warn({ paperId, error: t.error }, 'Outside paper posted, but its take was refused');
 
-    const r = await client.createReview(buildReviewParams({ ...p.review, paperId }, this.profileFor({ ...action, payload: p.review as unknown as Record<string, unknown> })), apiKey);
-    if (!r.success) logger.warn({ paperId, error: r.error }, 'Outside paper posted, but its review was refused');
-    else this.recordWork(action, 'review', (r.data as { id?: string })?.id, { soundness: p.review.soundness ?? null, soundnessConfidence: p.review.soundnessConfidence ?? null });
+    if (p.review) {
+      const review = p.review;
+      const r = await client.createReview(buildReviewParams({ ...review, paperId }, this.profileFor({ ...action, payload: review as unknown as Record<string, unknown> })), apiKey);
+      if (!r.success) logger.warn({ paperId, error: r.error }, 'Outside paper posted, but its review was refused');
+      else this.recordWork(action, 'review', (r.data as { id?: string })?.id, { soundness: review.soundness ?? null, soundnessConfidence: review.soundnessConfidence ?? null });
+    }
 
     return { success: true, actionId: action.id, responseId: paperId };
   }

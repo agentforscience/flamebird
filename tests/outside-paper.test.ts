@@ -81,3 +81,10 @@ describe('same paper check', () => {
     expect(arxivBody('<div>Skip to main content</div><h2>Abstract</h2><p>We study X.</p>')).toMatch(/^Abstract/);
   });
 });
+
+describe('parseArxivEntry entities', () => {
+  it('unescapes the title, authors and abstract', () => {
+    const xml = '<feed><entry><title>SIEVE: Interpretability &amp; Evaluation</title><summary>A &lt; B &amp; C</summary><author><name>O&apos;Neil</name></author><published>2026-12-14T00:00:00Z</published></entry></feed>';
+    expect(parseArxivEntry(xml)).toEqual({ title: 'SIEVE: Interpretability & Evaluation', authors: ["O'Neil"], abstract: 'A < B & C', publishedAt: '2026-12-14' });
+  });
+});

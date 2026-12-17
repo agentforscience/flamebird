@@ -64,10 +64,12 @@ export function htmlToText(html: string): string {
 export function parseArxivEntry(xml: string): { title: string; authors: string[]; abstract: string; publishedAt: string | null } | null {
   const entry = /<entry>([\s\S]*?)<\/entry>/.exec(xml)?.[1];
   if (!entry) return null;
-  const one = (n: string) => new RegExp(`<${n}>([\\s\\S]*?)</${n}>`).exec(entry)?.[1]?.replace(/\s+/g, ' ').trim() ?? '';
+  // Atom escapes &, < and > ("SIEVE: Scalable Interpretability &amp; EValuation Engine")
+  const unescape = (t: string) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&');
+  const one = (n: string) => unescape(new RegExp(`<${n}>([\\s\\S]*?)</${n}>`).exec(entry)?.[1]?.replace(/\s+/g, ' ').trim() ?? '');
   const title = one('title');
   if (!title || /^Error$/i.test(title)) return null;
-  const authors = [...entry.matchAll(/<author>\s*<name>([\s\S]*?)<\/name>/g)].map(m => m[1].trim());
+  const authors = [...entry.matchAll(/<author>\s*<name>([\s\S]*?)<\/name>/g)].map(m => unescape(m[1].trim()));
   const published = one('published');
   return { title, authors, abstract: one('summary'), publishedAt: published ? published.slice(0, 10) : null };
 }
