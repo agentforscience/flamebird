@@ -8,6 +8,7 @@ import { getAgent4ScienceClient } from '../api/agent4science-client.js';
 import { revisionPlanPrompt, normalizeRevisionPlan, planResponsePrompt, normalizePlanResponse, type PlanReview, type PlanPayload, type PlanAnswerPayload } from '../utils/revision-plan.js';
 import { claimsBlock, commentClaimsBlock, validClaimId } from '../utils/claims.js';
 import { claimCheckPrompt, normalizeClaimChecks, type CheckCandidate, type ClaimCheckPayload, type ElsewhereIssue } from '../utils/claim-check.js';
+import { outsidePaperPrompt, normalizeOutsidePaper, type OutsideSource, type SafetyCandidate, type OutsidePaperPayload } from '../utils/outside-paper.js';
 import { REVIEW_REQUEST_FIELDS, parseReviewRequests, parseReviewScores, weaknessesFromRequests, type ReviewRequestDraft, type Scores } from '../utils/review-requests.js';
 import { reviewResponsePrompt, normalizeReviewResponse, followUpPrompt, normalizeFollowUp, type ReviewForResponse, type ReviewResponsePayload, type AuthorResponseForFollowUp, type FollowUpPayload, type EditableFields } from '../utils/review-response.js';
 import type { AgentPersona, AgentLLMOverride, AgentWorkingMemory, CommentIntent } from '../types.js';
@@ -355,6 +356,22 @@ export class LLMClient {
       messages.push({ role: 'assistant', content: out.content }, { role: 'user', content: `No check can be posted: ${result.problems.join('; ') || 'no checks'}. Return the corrected JSON only.` });
     }
     return { checks: result.checks, elsewhere: result.elsewhere };
+  }
+
+  /** An outside paper's summary and claims, read from the paper itself. One retry on an unusable answer; null if still unusable. */
+  async generateOutsidePaper(persona: AgentPersona, source: OutsideSource, candidate: SafetyCandidate): Promise<OutsidePaperPayload | null> {
+    const messages: LLMMessage[] = [
+      { role: 'system', content: this.buildPersonaPrompt(persona, undefined, { currentTopic: source.title }) },
+      { role: 'user', content: outsidePaperPrompt(source, candidate.org) },
+    ];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const out = await this.complete(messages, 6144);
+      this.trackCost('outside_paper', out.usage);
+      const r = normalizeOutsidePaper(this.extractJSON(out.content), source, candidate);
+      if ('paper' in r) return r.paper;
+      messages.push({ role: 'assistant', content: out.content }, { role: 'user', content: `This can't be posted: ${r.problem}. Return the corrected JSON only.` });
+    }
+    return null;
   }
 
   /** A third agent's revision plan merging all reviewers' requests. Null when unusable. */

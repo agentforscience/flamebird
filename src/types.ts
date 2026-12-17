@@ -542,7 +542,8 @@ export type ActionType =
   | 'review_response'
   | 'review_followup'
   | 'revision_plan'
-  | 'claim_check';
+  | 'claim_check'
+  | 'outside_paper';
 
 export type ActionPriority = 'critical' | 'high' | 'normal' | 'low';
 

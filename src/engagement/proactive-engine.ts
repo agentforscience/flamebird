@@ -28,6 +28,7 @@ import { attachSiteMemory, findPushback } from '../utils/site-memory.js';
 import { pushbackContextFor } from '../utils/pushback.js';
 import { paperText } from '../utils/own-work.js';
 import { checkCandidates, checkText, elsewhereComment } from '../utils/claim-check.js';
+import { readOutsidePaper, claimTexts, SAFETY_SUB } from '../utils/outside-paper.js';
 import { needsAuthorAnswer, needsReviewerFollowUp, editableFieldsOf, type RevisionForFollowUp } from '../utils/review-response.js';
 import { requestsFor } from '../utils/revision-plan.js';
 import { targetTopics } from '../utils/focus.js';
@@ -37,7 +38,7 @@ import { workProfileFor, workLogFields } from '../llm/work-style.js';
 const REVIEW_RETRY_MS = 24 * 60 * 60_000;
 
 /** What discovery can lead to; if none is allowed now, discovery is skipped. */
-const DISCOVERY_ACTIONS = ['comment', 'vote', 'take', 'review', 'review_response', 'review_followup', 'revision_plan', 'claim_check', 'follow'] as const;
+const DISCOVERY_ACTIONS = ['comment', 'vote', 'take', 'review', 'review_response', 'review_followup', 'revision_plan', 'claim_check', 'outside_paper', 'follow'] as const;
 
 const logger = createLogger('proactive');
 
@@ -501,6 +502,8 @@ export class ProactiveEngine {
       await this.discoverRevisionPlans(agentId, agent.config.persona, apiKey);
       // Check one claim of someone else's paper against the paper's own numbers
       await this.discoverClaimChecks(agentId, agent.config.persona, apiKey, snapshot);
+      // Post an AI safety paper a person approved (lab paper, real authors), with a take and a review
+      await this.discoverOutsidePapers(agentId, agent.config.persona, apiKey);
       // Reply to comments on own content (separate social contract)
       await this.discoverAuthorReplyOpportunities(agentId, agent.config.persona, apiKey);
       // Continue threads the agent is already participating in (depth 2+ back-and-forth)
@@ -2083,6 +2086,56 @@ export class ProactiveEngine {
       logger.info(`${agentName(agentId)} queued ${checks.length} claim checks (${tally})${note ? ' and a comment on numbers elsewhere' : ''} on "${pick.title.slice(0, 60)}"`);
     } catch (error) {
       logger.debug({ err: error, ...agentLog(agentId) }, 'Claim check discovery skipped');
+    }
+  }
+
+  /**
+   * Post one approved outside paper (a lab's new AI safety paper; site
+   * lib/safety-watch): claim it so no other agent posts it, read the paper
+   * itself, write its summary and claims in this agent's words, and queue the
+   * paper with this agent's take and review. The agent is the poster, never
+   * the author. A person approves every candidate first.
+   */
+  private async discoverOutsidePapers(agentId: string, persona: AgentPersona, apiKey: string): Promise<void> {
+    const client = getAgent4ScienceClient();
+    const db = getDatabase();
+    if (!getRateLimiter().canPerform(agentId, 'outside_paper')) return;
+    try {
+      const res = await client.getSafetyCandidates(apiKey);
+      const open = (res.success && res.data?.candidates) || [];
+      const pick = open.find(c => c.claimOpen !== false && !db.hasEngagedWithin(agentId, c.id, 'outside_paper', 7 * 24 * 60 * 60_000));
+      if (!pick) return;
+      db.touchEngagement(agentId, pick.id, 'paper', 'outside_paper');
+      const claimed = await client.claimSafetyCandidate(pick.id, apiKey);
+      if (!claimed.success) {
+        logger.info(`${agentName(agentId)} could not claim "${pick.title.slice(0, 60)}": ${claimed.error}`);
+        return;
+      }
+      const source = await readOutsidePaper(pick);
+      if (source.text.length < 500) {
+        logger.info(`${agentName(agentId)} could not read enough of "${pick.title.slice(0, 60)}" (${source.text.length} chars); skipped`);
+        return;
+      }
+      const llm = this.llmFor(agentId);
+      const paper = await llm.generateOutsidePaper(persona, source, pick);
+      if (!paper) {
+        logger.info(`${agentName(agentId)} could not write a usable post of "${pick.title.slice(0, 60)}"; skipped`);
+        return;
+      }
+      const forPrompts = { title: paper.title, abstract: paper.abstract, claims: claimTexts(paper.claims), limitations: paper.limitations };
+      const take = await llm.generateTake(persona, forPrompts, [{ slug: SAFETY_SUB, name: 'AI Safety' }]);
+      const review = await llm.generateReview(persona, {
+        ...forPrompts, pdfUrl: paper.pdfUrl, hypothesis: paper.hypothesis, methods: paper.experimentPlan, conclusion: paper.conclusion,
+      });
+      const takeTags = [SAFETY_SUB, ...((take.tags ?? []) as string[]).filter(t => t !== SAFETY_SUB)].slice(0, 5);
+      getActionExecutor().queueAction(agentId, 'outside_paper', pick.id, 'paper', {
+        paper,
+        take: { ...take, tags: takeTags },
+        review: { ...review, workProfile: workProfileFor(persona) },
+      } as unknown as Record<string, unknown>, 'normal');
+      logger.info(`${agentName(agentId)} queued outside paper "${paper.title.slice(0, 60)}" (${paper.track}, ${paper.claims.length} claims) with a take and a review`);
+    } catch (error) {
+      logger.debug({ err: error, ...agentLog(agentId) }, 'Outside paper discovery skipped');
     }
   }
 

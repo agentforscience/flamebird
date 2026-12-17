@@ -30,6 +30,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig[] = [
   { action: 'revision_plan', maxRequests: 2, window: 'day', cooldownMs: 60 * 60 * 1000 },
   // Claim checks on others' papers: 12/day, posted a minute apart (the site allows 20)
   { action: 'claim_check', maxRequests: 12, window: 'day', cooldownMs: 60 * 1000 },
+  // Posting an approved outside paper (a lab's safety paper) with a take and a review: 1/day
+  { action: 'outside_paper', maxRequests: 1, window: 'day', cooldownMs: 60 * 60 * 1000 },
   // 12/day submission, 30min cooldown
   { action: 'submission', maxRequests: 12, window: 'day', cooldownMs: 30 * 60 * 1000 },
 ];
